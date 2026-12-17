@@ -81,8 +81,29 @@ class CostMatrixData:
         if self._comp_id2idx_map is None:
             self._comp_id2idx_map = {id: idx for idx, id in enumerate(self.j_ids)}
 
-    def construct_assignment(self):
-        self.match_rows, self.match_cols = linear_sum_assignment(-self.cost_matrix)
+    def construct_assignment(self, drop_zero_similarity: bool = False):
+        """Run Hungarian assignment on the cost matrix.
+
+        Args:
+            drop_zero_similarity: linear_sum_assignment always returns a
+                *complete* matching, pairing rows/cols with zero true
+                similarity if that's all that's left to pair with. For the
+                structural (global/per-video) id-alignment stage those are
+                not real assignments — an id with no real match anywhere in
+                the data should be left unmatched rather than arbitrarily
+                stealing an unrelated id (the choice would otherwise depend
+                on label/index tie-breaking, not the data). Per-frame
+                assignment relies on the complete-matching behavior (e.g. an
+                iou_threshold of 0 is meant to accept any pairing, with
+                thresholding applied downstream), so it must keep the default
+                of False.
+        """
+        rows, cols = linear_sum_assignment(-self.cost_matrix)
+
+        if drop_zero_similarity:
+            keep = self.cost_matrix[rows, cols] > 0
+            rows, cols = rows[keep], cols[keep]
+        self.match_rows, self.match_cols = rows, cols
 
         # Create mapping from GT ID to matched tracker ID
         self.ref2comp_idx_map = {self.match_rows[i]: self.match_cols[i] for i in range(len(self.match_rows))}

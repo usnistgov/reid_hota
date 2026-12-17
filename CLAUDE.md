@@ -9,14 +9,13 @@ Plans go to `./plan.md`; all reasoning (tradeoffs, rejected alternatives, constr
 
 ### Architecture
 
-Input is two `dict[str, pd.DataFrame]` (reference and comparison), keyed by video name. The pipeline:
-1. **Cost matrices** — per-frame pairwise similarity between reference and comparison IDs (`hota_utils.py:compute_cost_per_video_per_frame`)
-2. **Jaccard merging** — per-video or global ID alignment via Jaccard aggregation of per-frame costs (`hota_utils.py:jaccard_cost_matrices`)
-3. **Hungarian assignment** — optimal GT→tracker ID mapping from the merged matrix (`cost_matrix.py:construct_assignment`)
-4. **HOTAData objects** — metric computation per frame using the ID mapping (`hota_data.py`)
-5. **Aggregation** — per-frame results merged into per-video and global metrics via `__iadd__`
+Input is two `dict[str, pd.DataFrame]` (reference and comparison), keyed by video name. `HOTAReIDEvaluator.evaluate()` (`reid_hota.py:73`) runs a four-stage pipeline (full rationale, including the `__iadd__`/`_finalize()` aggregation contract and duplicate-id handling, lives in `src/reid_hota/DESIGN.md` — read it before changing pipeline internals):
+1. **Cost matrices** — per-frame pairwise similarity between reference and comparison IDs (`hota_utils.py:compute_cost_per_video_per_frame`, using primitives from `similarity.py`)
+2. **Jaccard merging** — per-video or global ID alignment via structural Jaccard aggregation of per-frame costs (`jaccard.py:jaccard_cost_matrices`); skipped entirely for `per_frame` alignment
+3. **Hungarian assignment** — optimal GT→tracker ID mapping from the merged matrix (`cost_matrix.py:construct_assignment`, via `scipy.optimize.linear_sum_assignment`)
+4. **HOTAData objects + aggregation** — `build_HOTA_objects` constructs one `HOTAData` per (video, frame); `merge_hota_data` folds per-frame results into per-video and global metrics via `__iadd__`, then calls `_finalize()` once
 
-Parallelism via `multiprocessing.Pool`; `n_workers` controls pool size. Multiprocessing start method must be `'spawn'` (set in tests; important for macOS/Linux consistency).
+Parallelism via `multiprocessing.Pool`; `n_workers` controls pool size. Multiprocessing start method must be `'spawn'` (enforced in `tests/conftest.py`; important for macOS/Linux consistency).
 
 ### Key Modules (`src/reid_hota/`)
 
@@ -24,12 +23,14 @@ Parallelism via `multiprocessing.Pool`; `n_workers` controls pool size. Multipro
 |---|---|
 | `reid_hota.py` | `HOTAReIDEvaluator` — public API, orchestrates the pipeline |
 | `config.py` | `HOTAConfig` dataclass — all tunable parameters |
-| `hota_data.py` | `HOTAData` — metric storage and computation; `__iadd__` enables aggregation |
-| `hota_utils.py` | Cost matrix computation, Jaccard merging, HOTA object construction |
+| `hota_data.py` | `HOTAData` — metric storage and computation; `__iadd__`/`_finalize()` enable O(N) aggregation |
+| `hota_utils.py` | Orchestration glue between stages 1, 3, 4 (per-frame similarity, in-frame duplicate-comp dedup, HOTA object construction, merging); re-exports symbols from `similarity.py`/`jaccard.py` for backward compat |
+| `similarity.py` | Pure similarity math: `calculate_box_ious`, `calculate_latlon_l2`, `calculate_latlonalt_l2` (ECEF reprojection via `pyproj`) |
+| `jaccard.py` | Stage-2 structural Jaccard aggregation of per-frame cost matrices across frames/videos |
 | `cost_matrix.py` | `CostMatrixData` sparse cost matrix; wraps Hungarian solver |
 | `sparse_matrix.py` | `Sparse2DMatrix` / `Sparse1DMatrix` — dict-backed sparse arrays used internally |
 | `hota_errors.py` | Custom exception hierarchy (`HOTAConfigError`, `HOTARuntimeError`, subtypes) |
-| `constants.py` | Column name string constants for DataFrames |
+| `constants.py` | Column name string constants for DataFrames (`AnnotationColumn`, `BOX_FORMAT`) |
 
 ### Similarity Metrics
 
@@ -60,13 +61,19 @@ Hash tracking: add `['box_hash']` when `track_fp_fn_tp_box_hashes=True`
 
 All metric fields (`HOTA`, `AssA`, `DetA`, `IDF1`, `LocA`, etc.) are numpy arrays of length `len(iou_thresholds)`. Results available via `get_global_hota_data()`, `get_per_video_hota_data()`, `get_per_frame_hota_data()`, or exported to parquet/CSV via `export_to_file()`.
 
-### Testing
+### Testing & Linting
 
 ```bash
-uv run pytest tests/
+uv sync                                        # install deps into .venv
+uv run pytest tests/                           # full suite
+uv run pytest tests/test_meva_reid_short.py    # single file
+uv run pytest tests/test_meva_reid_short.py -k test_name  # single test
+uv run ruff check src/ tests/                  # lint (same as CI)
 ```
 
-Tests in `tests/test_meva_reid_short.py` validate against ground-truth JSON baselines (tolerance 1e-4). Test data lives in `tests/data/`. Always set `multiprocessing.set_start_method('spawn')` before tests.
+CI (`.github/workflows/ci.yml`) runs `ruff check` then `pytest` on every push/PR to `main`; both must pass.
+
+Tests in `tests/test_meva_reid_short.py` validate against ground-truth JSON baselines in `tests/data/meva_rid_short/` (one per `id_alignment_method`, tolerance 1e-4). `tests/conftest.py` provides `make_df` (synthetic DataFrame factory) and forces the `'spawn'` multiprocessing start method session-wide — don't bypass it when writing new tests.
 
 ### Publishing
 

@@ -88,7 +88,7 @@ class HOTAReIDEvaluator:
         if not self.config.suppress_print_statements:
             print("=== Computing ReID HOTA metrics ===")
 
-        self._validate_and_prepare_inputs(ref_dfs, comp_dfs)
+        ref_dfs, comp_dfs = self._validate_and_prepare_inputs(ref_dfs, comp_dfs)
 
         start_time = time.time()
         id_similarity_per_video = self._stage1_per_frame_cost_matrices(ref_dfs, comp_dfs)
@@ -104,8 +104,13 @@ class HOTAReIDEvaluator:
         self,
         ref_dfs: dict[str, pd.DataFrame],
         comp_dfs: dict[str, pd.DataFrame],
-    ) -> None:
-        """Type-check inputs, backfill missing video keys, and project required columns."""
+    ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
+        """Type-check inputs and return new, backfilled, column-projected dicts.
+
+        Builds fresh dicts/DataFrames rather than mutating the caller's — the
+        caller's ref_dfs/comp_dfs (and the DataFrames inside them) must be
+        unchanged after evaluate() returns.
+        """
         # TypeError/ValueError so failures survive `python -O` (which strips asserts).
         if not isinstance(ref_dfs, dict):
             raise TypeError(f"ref_dfs must be a dictionary, got {type(ref_dfs)}")
@@ -118,36 +123,39 @@ class HOTAReIDEvaluator:
             if not isinstance(df, pd.DataFrame):
                 raise TypeError(f"comp_dfs[{video_id}] must be a pandas DataFrame, got {type(df)}")
 
+        # Shallow-copy the dicts so backfilling missing video ids below never
+        # touches the caller's own dict objects.
+        new_ref_dfs = dict(ref_dfs)
+        new_comp_dfs = dict(comp_dfs)
+
         # Backfill empty DataFrames for video ids missing on either side so that
         # downstream stages see a symmetric ref/comp key set.
-        required_video_ids = set(ref_dfs.keys()) | set(comp_dfs.keys())
+        required_video_ids = set(new_ref_dfs.keys()) | set(new_comp_dfs.keys())
         for vid in required_video_ids:
-            if vid not in comp_dfs:
-                comp_dfs[vid] = pd.DataFrame(columns=self.required_cols)
-            if vid not in ref_dfs:
-                ref_dfs[vid] = pd.DataFrame(columns=self.required_cols)
+            if vid not in new_comp_dfs:
+                new_comp_dfs[vid] = pd.DataFrame(columns=self.required_cols)
+            if vid not in new_ref_dfs:
+                new_ref_dfs[vid] = pd.DataFrame(columns=self.required_cols)
 
         # Required-column check before projection so error messages name the missing col.
         for col in self.required_cols:
-            for key, ref_df in ref_dfs.items():
+            for key, ref_df in new_ref_dfs.items():
                 if col not in ref_df.columns:
                     raise ValueError(f"Column \"{col}\" not found in ref_df \"{key}\"")
-            for key, comp_df in comp_dfs.items():
+            for key, comp_df in new_comp_dfs.items():
                 if col not in comp_df.columns:
                     raise ValueError(f"Column \"{col}\" not found in comp_df \"{key}\"")
 
-        for key in ref_dfs:
-            ref_dfs[key] = ref_dfs[key][self.required_cols]
-        for key in comp_dfs:
-            comp_dfs[key] = comp_dfs[key][self.required_cols]
+        new_ref_dfs = {key: df[self.required_cols] for key, df in new_ref_dfs.items()}
+        new_comp_dfs = {key: df[self.required_cols] for key, df in new_comp_dfs.items()}
 
         if self.config.class_ids is not None:
             if not self.config.suppress_print_statements:
                 print(f"Keeping only the relevant class_ids: {self.config.class_ids}")
-            for key in ref_dfs:
-                ref_dfs[key] = ref_dfs[key][ref_dfs[key][AnnotationColumn.CLASS_ID].isin(self.config.class_ids)]
-            for key in comp_dfs:
-                comp_dfs[key] = comp_dfs[key][comp_dfs[key][AnnotationColumn.CLASS_ID].isin(self.config.class_ids)]
+            new_ref_dfs = {key: df[df[AnnotationColumn.CLASS_ID].isin(self.config.class_ids)] for key, df in new_ref_dfs.items()}
+            new_comp_dfs = {key: df[df[AnnotationColumn.CLASS_ID].isin(self.config.class_ids)] for key, df in new_comp_dfs.items()}
+
+        return new_ref_dfs, new_comp_dfs
 
     def _stage1_per_frame_cost_matrices(self, ref_dfs, comp_dfs):
         """Stage 1: per-video, per-frame similarity matrices."""
@@ -180,14 +188,14 @@ class HOTAReIDEvaluator:
                 id_similarity_per_video, return_per_key=True, n_workers=self.n_workers,
             )
             for cm in per_video_cost_matrices.values():
-                cm.construct_assignment()
+                cm.construct_assignment(drop_zero_similarity=True)
                 cm.construct_id2idx_lookup()
 
         elif self.config.id_alignment_method == 'global':
             global_cost_matrix = jaccard_cost_matrices(
                 id_similarity_per_video, return_per_key=False, n_workers=self.n_workers,
             )['global']
-            global_cost_matrix.construct_assignment()
+            global_cost_matrix.construct_assignment(drop_zero_similarity=True)
             # Precompute id→idx lookup before fork so each worker inherits it.
             global_cost_matrix.construct_id2idx_lookup()
 

@@ -223,9 +223,36 @@ def test_many_iou_thresholds_hota_monotonically_non_increasing():
     assert all(tp[i] >= tp[i + 1] for i in range(len(tp) - 1))
 
 
-def test_iou_threshold_zero_matches_everything():
+def test_iou_threshold_zero_accepts_minimal_overlap():
+    """threshold=0 accepts any *genuine* overlap, however small (sim >= 0 - eps).
+
+    It must not manufacture a match out of a truly zero-similarity pair (see
+    test_assignment.py B9): the global id-alignment stage decides whether two
+    ids are matched at all based on the real aggregated similarity, independent
+    of iou_thresholds; a pair that never overlaps anywhere in the data has no
+    business being forced into the same identity just because threshold=0 would
+    have accepted the resulting (fabricated) similarity.
+    """
     rows_ref = [{'frame': 0, 'id': 1, 'x1': 0, 'y1': 0, 'x2': 1, 'y2': 1}]
-    # comp box far away — IoU = 0
+    # comp box barely overlaps — tiny but nonzero IoU
+    rows_comp = [{'frame': 0, 'id': 100, 'x1': 0.9, 'y1': 0.9, 'x2': 1.9, 'y2': 1.9}]
+    cfg = _cfg(
+        iou_thresholds=np.array([0.0]),
+        reference_contains_dense_annotations=True,
+    )
+    ev = HOTAReIDEvaluator(n_workers=0, config=cfg)
+    ev.evaluate({'v': make_df(rows_ref)}, {'v': make_df(rows_comp)})
+    out = ev.get_global_hota_data()
+    # threshold = 0 → even a near-zero (but real) IoU satisfies sim >= 0 - eps
+    assert out['TP'][0] == 1
+
+
+def test_iou_threshold_zero_does_not_match_truly_disjoint_boxes():
+    """A pair with zero real overlap anywhere in the data must not be force-matched
+    by the global id-alignment stage, even at iou_threshold=0 (regression for B9).
+    """
+    rows_ref = [{'frame': 0, 'id': 1, 'x1': 0, 'y1': 0, 'x2': 1, 'y2': 1}]
+    # comp box far away — IoU = 0, no overlap anywhere in the dataset
     rows_comp = [{'frame': 0, 'id': 100, 'x1': 100, 'y1': 100, 'x2': 101, 'y2': 101}]
     cfg = _cfg(
         iou_thresholds=np.array([0.0]),
@@ -234,8 +261,9 @@ def test_iou_threshold_zero_matches_everything():
     ev = HOTAReIDEvaluator(n_workers=0, config=cfg)
     ev.evaluate({'v': make_df(rows_ref)}, {'v': make_df(rows_comp)})
     out = ev.get_global_hota_data()
-    # threshold = 0 → even IoU=0 satisfies sim >= 0 - eps
-    assert out['TP'][0] == 1
+    assert out['TP'][0] == 0
+    assert out['FN'][0] == 1
+    assert out['FP'][0] == 1
 
 
 def test_iou_threshold_one_requires_exact_match():

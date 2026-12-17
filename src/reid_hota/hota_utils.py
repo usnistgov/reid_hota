@@ -246,10 +246,23 @@ def compute_cost_per_video_per_frame(
     n_workers: int = 0,
     similarity_metric: str = 'iou',
 ) -> dict[str, list[CostMatrixDataFrame]]:
-    """Stage 1: build ``{video_id: [per-frame CostMatrixDataFrame, ...]}``."""
+    """Stage 1: build ``{video_id: [per-frame CostMatrixDataFrame, ...]}``.
+
+    Processes the *union* of ref_dfs/comp_dfs keys (per DESIGN.md's documented
+    invariant) — a video present only on one side still needs to be scored
+    (e.g. a comp-only video should show up entirely as FP), not silently
+    dropped or raise a KeyError.
+    """
+    video_ids = set(ref_dfs.keys()) | set(comp_dfs.keys())
+    ref_cols = next(iter(ref_dfs.values())).columns if ref_dfs else (next(iter(comp_dfs.values())).columns if comp_dfs else None)
+    comp_cols = next(iter(comp_dfs.values())).columns if comp_dfs else ref_cols
     frame_extraction_work_queue = [
-        FrameExtractionInputData(ref_dfs[video_id], comp_dfs[video_id], video_id)
-        for video_id in ref_dfs.keys()
+        FrameExtractionInputData(
+            ref_dfs.get(video_id, pd.DataFrame(columns=ref_cols)),
+            comp_dfs.get(video_id, pd.DataFrame(columns=comp_cols)),
+            video_id,
+        )
+        for video_id in video_ids
     ]
     if n_workers > 1:
         with Pool(processes=n_workers) as pool:

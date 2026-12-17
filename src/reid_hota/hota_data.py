@@ -123,25 +123,29 @@ class HOTAData:
             self._populate(sim_cost_matrix, gt_to_tracker_id_map)
 
     def get_dict(self) -> dict:
-        """Get dictionary representation of HOTA data."""
+        """Get dictionary representation of HOTA data.
+
+        Array-valued fields are copied so callers can freely mutate the
+        returned dict without corrupting this object's internal state.
+        """
         ret = {
-            'IOU Thresholds': self.iou_thresholds,
+            'IOU Thresholds': self.iou_thresholds.copy(),
             'video_id': self.video_id,
             'frame': self.frame,
-            'TP': self.metrics.tp,
-            'FN': self.metrics.fn,
-            'FP': self.metrics.fp,
+            'TP': self.metrics.tp.copy(),
+            'FN': self.metrics.fn.copy(),
+            'FP': self.metrics.fp.copy(),
             'UnmatchedFP': self.metrics.unmatched_fp,
-            'LocA': self.metrics.loc_a,
-            'HOTA': self.metrics.hota,
-            'AssA': self.metrics.ass_a,
-            'AssRe': self.metrics.ass_re,
-            'AssPr': self.metrics.ass_pr,
-            'DetA': self.metrics.det_a,
-            'DetRe': self.metrics.det_re,
-            'DetPr': self.metrics.det_pr,
-            'OWTA': self.metrics.owta,
-            'IDF1': self.metrics.idf1}
+            'LocA': self.metrics.loc_a.copy(),
+            'HOTA': self.metrics.hota.copy(),
+            'AssA': self.metrics.ass_a.copy(),
+            'AssRe': self.metrics.ass_re.copy(),
+            'AssPr': self.metrics.ass_pr.copy(),
+            'DetA': self.metrics.det_a.copy(),
+            'DetRe': self.metrics.det_re.copy(),
+            'DetPr': self.metrics.det_pr.copy(),
+            'OWTA': self.metrics.owta.copy(),
+            'IDF1': self.metrics.idf1.copy()}
         if 'FP_hashes' in self.sparse_data:
             ret['FP_hashes'] = list(self.sparse_data['FP_hashes'])
         if 'FN_hashes' in self.sparse_data:
@@ -275,20 +279,24 @@ class HOTAData:
     def _filter_by_ground_truth_ids(self, lcl_ref_ids: np.ndarray, lcl_comp_ids: np.ndarray,
                                 match_ref_ids: np.ndarray, match_comp_ids: np.ndarray,
                                 gids: list) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Filter all IDs to only include specified ground truth IDs and their matches."""
-        # Filter matches to only include specified ground truth IDs
-        mask = np.isin(match_ref_ids, gids)
-        removed_ref_ids = match_ref_ids[np.invert(mask)]
-        removed_comp_ids = match_comp_ids[np.invert(mask)]
+        """Restrict scoring to the specified ground truth IDs.
 
+        gids only decides which *ref* ids are scored (config.py: "all other
+        IDs are ignored"). Comp ids are left untouched here — they are real
+        predictions present in the frame regardless of which ref ids are being
+        scored, and their classification as FP/UnmatchedFP falls out of the
+        normal downstream filtering (see _apply_comp_id_filtering), not this
+        function.
+        """
+        # Keep only ref ids explicitly requested, whether or not they were matched
+        filtered_lcl_ref_ids = lcl_ref_ids[np.isin(lcl_ref_ids, gids)]
+
+        # Matches are only meaningful for scored ref ids; comp ids themselves pass through unchanged
+        mask = np.isin(match_ref_ids, gids)
         filtered_match_ref_ids = match_ref_ids[mask]
         filtered_match_comp_ids = match_comp_ids[mask]
 
-        # Remove filtered IDs from local ID lists
-        filtered_lcl_ref_ids = np.setdiff1d(lcl_ref_ids, removed_ref_ids)
-        filtered_lcl_comp_ids = np.setdiff1d(lcl_comp_ids, removed_comp_ids)
-
-        return filtered_lcl_ref_ids, filtered_lcl_comp_ids, filtered_match_ref_ids, filtered_match_comp_ids
+        return filtered_lcl_ref_ids, lcl_comp_ids, filtered_match_ref_ids, filtered_match_comp_ids
 
     def _apply_comp_id_filtering(self, lcl_comp_ids: np.ndarray, match_comp_ids: np.ndarray,
                             gt_to_tracker_id_map: dict) -> tuple[np.ndarray, np.ndarray]:
