@@ -33,7 +33,17 @@ def load_data() -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
             gt_df['h'] = gt_df['height']
         if 'h' not in pred_df.columns:
             pred_df['h'] = pred_df['height']
-        
+
+        # Map the MEVA CSV schema onto the columns reid_hota requires:
+        # object_id -> id, class_id -> object_type, and xywh -> xyxy boxes
+        # (the pipeline always expects x1/y1/x2/y2, see constants.BOX_FORMAT).
+        for df in (gt_df, pred_df):
+            df['id'] = df['object_id']
+            df['object_type'] = df['class_id']
+            df['x1'] = df['x']
+            df['y1'] = df['y']
+            df['x2'] = df['x'] + df['w']
+            df['y2'] = df['y'] + df['h']
 
         # add fake lat/lon/alt to the data
         gt_df['lat'] = np.random.rand(len(gt_df)) * 10
